@@ -82,6 +82,11 @@
     mapUrl(l) { return l ? 'https://www.google.com/maps/dir/?api=1&destination=' + l.lat + ',' + l.lng : ''; },
     demo(role) { set('tc_demo', '1'); saveSession({ token: 'demo', user: w.TC_DEMO.USERS[role] }); go(HOME[role]); },
     async login(phone, password) { const j = await req('/auth/login', 'POST', { phone, password }); if (!j.err) saveSession(j); return j; },
+    authOptions: () => DEMO() ? Promise.resolve({ otp: false }) : req('/auth/options'),
+    otpSend: phone => req('/auth/otp/send', 'POST', { phone }),
+    async otpVerify(phone, code, name) { const j = await req('/auth/otp/verify', 'POST', { phone, code, name }); if (j.token) saveSession(j); return j; },
+    privacyUrl: () => (w.TC_API || '') + '/privacy',
+    async deleteAccount() { if (DEMO()) { logout(); return { ok: true }; } const j = await req('/me/delete', 'POST'); if (!j.err) logout(); return j; },
     async register(name, phone, password) { const j = await req('/auth/register', 'POST', { name, phone, password }); if (!j.err) saveSession(j); return j; },
     book: d => act('/appointments', 'POST', d),
     addMember: d => act('/members', 'POST', d),
@@ -160,10 +165,20 @@
     bg.innerHTML = `<div class="sheet"><h3>${esc(u.name || '')}</h3><p style="color:var(--mut);font-size:13px;margin:-8px 0 14px">${esc(u.phone || '')}</p>
       <div class="field" style="margin-bottom:8px"><label>Language</label></div>
       <div class="seg" style="margin-bottom:16px">${(I ? I.LANGS : [['en', 'English']]).map(l => `<button data-l="${l[0]}" class="${l[0] === cur ? 'on' : ''}">${l[1]}</button>`).join('')}</div>
-      <button class="btn danger" id="lo">${icon('logout', 20)} Log out</button></div>`;
+      <button class="btn danger" id="lo">${icon('logout', 20)} Log out</button>
+      <div style="display:flex;justify-content:space-between;gap:10px;margin-top:14px;font-size:13px;font-weight:700">
+        <a href="${(w.TC_API || '') + '/privacy'}" style="color:var(--p)">Privacy policy</a>
+        ${u.role === 'patient' ? '<a href="#" id="del" style="color:var(--red,#d33)">Delete my account</a>' : ''}</div></div>`;
     document.querySelector('.app').appendChild(bg);
     bg.onclick = e => { if (e.target === bg) bg.remove(); };
     bg.querySelectorAll('[data-l]').forEach(b => b.onclick = () => I && I.setLang(b.dataset.l));
+    const del = bg.querySelector('#del');
+    if (del) del.onclick = async e => {
+      e.preventDefault();
+      const T = x => I ? I.t(x) : x;
+      if (!confirm(T('Delete your account? Your family list and open bookings will be removed. This cannot be undone.'))) return;
+      const r = await TC.deleteAccount(); if (r && r.err) alert(T(r.err));
+    };
     bg.querySelector('#lo').onclick = () => { if (confirm(I ? I.t('Log out of Trimurti Clinic?') : 'Log out of Trimurti Clinic?')) logout(); };
   }
   function toast(msg) {

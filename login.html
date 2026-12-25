@@ -2,41 +2,82 @@
 const {icon,esc}=TC;
 // Already logged in: go straight to this person's screens.
 {const u=TC.user();if(u&&localStorage.getItem('tc_token'))location.replace(TC.HOME[u.role]);}
-let mode='login',err='',busy=false,f={name:'',phone:'',password:''};
+let mode='login',err='',busy=false,f={name:'',phone:'',password:'',code:''};
+let otp=false,step='phone',needName=false,testCode='',wait=0,timer=null;
+TC.authOptions().then(o=>{if(o&&o.otp){otp=true;if(mode==='login'||mode==='register')mode='otp';render()}}).catch(()=>{});
+function countdown(){wait=30;clearInterval(timer);timer=setInterval(()=>{wait--;const b=document.getElementById('rs');if(b){b.disabled=wait>0;b.textContent=wait>0?'Resend code in '+wait+'s':'Resend code'}if(wait<=0)clearInterval(timer)},1000)}
+function form(){
+ if(mode==='otp'){
+  if(step==='phone')return `<div class="field"><label>Mobile number</label><input id="p" inputmode="tel" value="${esc(f.phone)}" placeholder="98XXX XXXXX" autocomplete="tel"></div>
+   <button class="btn" id="go" ${busy?'disabled':''}>${busy?'Please wait…':'Send OTP'}</button>
+   <p class="empty" style="padding:10px 0 0;font-size:12.5px">We'll send a 6-digit code by SMS. New patients get an account automatically.</p>`;
+  return `<p style="font-size:13.5px;color:var(--mut);margin:0 0 10px">Code sent to <b style="color:var(--ink,inherit)">${esc(f.phone)}</b> · <a href="#" id="chg" style="color:var(--p);font-weight:700">Change</a></p>
+   ${testCode?`<div class="banner" style="background:var(--amber-l);color:#7a5a00">Test server, no SMS sent. Code: <b>${esc(testCode)}</b></div>`:''}
+   <div class="field"><label>6-digit code</label><input id="c" inputmode="numeric" maxlength="6" autocomplete="one-time-code" value="${esc(f.code)}" placeholder="••••••" style="letter-spacing:6px;font-size:20px;font-weight:800"></div>
+   ${needName?`<div class="field"><label>Full name</label><input id="n" value="${esc(f.name)}" placeholder="e.g. Sunita Patil" autocomplete="name"></div><p style="font-size:12.5px;color:var(--mut);margin:-6px 0 12px">Welcome! Tell us your name to create your account.</p>`:''}
+   <button class="btn" id="go" ${busy?'disabled':''}>${busy?'Please wait…':needName?'Create account':'Verify & log in'}</button>
+   <button class="btn sm ghost" id="rs" style="margin-top:10px" ${wait>0?'disabled':''}>${wait>0?'Resend code in '+wait+'s':'Resend code'}</button>`;
+ }
+ const reg=mode==='register';
+ return `${reg?`<div class="field"><label>Full name</label><input id="n" value="${esc(f.name)}" placeholder="e.g. Sunita Patil" autocomplete="name"></div>`:''}
+  <div class="field"><label>Mobile number</label><input id="p" inputmode="tel" value="${esc(f.phone)}" placeholder="98XXX XXXXX" autocomplete="tel"></div>
+  <div class="field"><label>Password</label><input id="w" type="password" value="${esc(f.password)}" placeholder="${reg?'At least 6 characters':'Your password'}" autocomplete="${reg?'new-password':'current-password'}"></div>
+  <button class="btn" id="go" ${busy?'disabled':''}>${busy?'Please wait…':reg?'Create account':'Log in'}</button>`;
+}
 function render(){
  const reg=mode==='register';
+ const tabs=otp?[['otp','Mobile OTP'],['login','Password']]:[['login','Log in'],['register','New patient']];
+ const foot=otp?(mode==='otp'?'Clinic staff: use the Password tab.':'Staff: use the mobile number and password the doctor gave you.'):(reg?'Reception and doctor accounts are created by the doctor.':'Staff: use the mobile number and password the doctor gave you.');
  document.getElementById('app').innerHTML=`<div class="sb"><span>9:41</span><span>●●● &nbsp;100%</span></div>
 <div class="hdr" style="padding:calc(30px + var(--safe-t,0px)) 24px 36px;border-radius:0 0 40px 40px">
   <img src="img/logo.png" width="64" height="64" style="border-radius:50%;margin-bottom:14px;box-shadow:0 6px 18px rgba(0,0,0,.25)" alt="">
   <h1 style="font-size:28px">त्रिमूर्ती क्लिनिक</h1><p style="color:var(--gold);opacity:1;font-weight:700;margin-top:4px">जनरल | आयुर्वेद | होमिओपॅथी</p>
   <p style="margin-top:8px">${reg?'Create your patient account to book appointments.':'Log in to book, give tokens or run the queue.'}</p></div>
 <main class="scroll"><div class="card" style="margin-top:-20px;position:relative">
-  <div class="seg"><button data-m="login" class="${reg?'':'on'}">Log in</button><button data-m="register" class="${reg?'on':''}">New patient</button></div>
+  <div class="seg">${tabs.map(t=>`<button data-m="${t[0]}" class="${mode===t[0]?'on':''}">${t[1]}</button>`).join('')}</div>
   ${err?`<div class="banner err">${esc(err)}</div>`:''}
-  ${reg?`<div class="field"><label>Full name</label><input id="n" value="${esc(f.name)}" placeholder="e.g. Sunita Patil" autocomplete="name"></div>`:''}
-  <div class="field"><label>Mobile number</label><input id="p" inputmode="tel" value="${esc(f.phone)}" placeholder="98XXX XXXXX" autocomplete="tel"></div>
-  <div class="field"><label>Password</label><input id="w" type="password" value="${esc(f.password)}" placeholder="${reg?'At least 6 characters':'Your password'}" autocomplete="${reg?'new-password':'current-password'}"></div>
-  <button class="btn" id="go" ${busy?'disabled':''}>${busy?'Please wait…':reg?'Create account':'Log in'}</button></div>
+  ${form()}</div>
   ${window.TC_TEST_BUTTONS!==false?`<div class="sec" style="justify-content:center">Test the app</div>
   <div style="display:flex;gap:8px">${[['patient','user','Patient'],['reception','list','Reception'],['doctor','heart','Doctor']].map(r=>`<button class="btn sec2" style="flex:1;flex-direction:column;gap:4px;padding:12px 4px;font-size:13px" data-demo="${r[0]}">${icon(r[1],22)}${r[2]}</button>`).join('')}</div>
   <p class="empty" style="padding:8px 4px 0;font-size:12px">Opens each role with sample patients on this phone. Nothing is saved to the clinic.</p>`:''}
   <div class="sec" style="justify-content:center">Language</div>
   <div class="seg">${I18N.LANGS.map(l=>`<button data-l="${l[0]}" class="${l[0]===I18N.lang()?'on':''}">${l[1]}</button>`).join('')}</div>
-  <p class="empty" style="padding-top:8px">${reg?'Reception and doctor accounts are created by the doctor.':'Staff: use the mobile number and password the doctor gave you.'}</p></main>`;
+  <p class="empty" style="padding-top:8px">${foot}</p>
+  <p class="empty" style="padding-top:0;font-size:12px">By continuing you agree to our <a href="${TC.privacyUrl()}" style="color:var(--p);font-weight:700">Privacy policy</a>.</p></main>`;
  const $=id=>document.getElementById(id);
- const sync=()=>{if($('n'))f.name=$('n').value;f.phone=$('p').value;f.password=$('w').value};
+ const sync=()=>{if($('n'))f.name=$('n').value;if($('p'))f.phone=$('p').value;if($('w'))f.password=$('w').value;if($('c'))f.code=$('c').value};
+ const fail=m=>{busy=false;err=m;render()};
  document.querySelectorAll('[data-demo]').forEach(b=>b.onclick=()=>TC.demo(b.dataset.demo));
  document.querySelectorAll('[data-l]').forEach(b=>b.onclick=()=>I18N.setLang(b.dataset.l));
  document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{sync();mode=b.dataset.m;err='';render()});
- $('w').onkeydown=e=>{if(e.key==='Enter')$('go').click()};
+ const last=$('w')||$('n')||$('c')||$('p');if(last)last.onkeydown=e=>{if(e.key==='Enter')$('go').click()};
+ if($('chg'))$('chg').onclick=e=>{e.preventDefault();step='phone';needName=false;testCode='';f.code='';err='';render()};
+ const send=async()=>{
+  busy=true;err='';render();
+  const r=await TC.otpSend(f.phone);busy=false;
+  if(r.err){err=r.err;render();return}
+  step='code';testCode=r.test_code||'';f.code='';countdown();render();const c=$('c');if(c)c.focus();
+ };
+ if($('rs'))$('rs').onclick=()=>{sync();send()};
  $('go').onclick=async()=>{sync();
-  if(f.phone.replace(/\D/g,'').length<10){err='Please enter a valid 10-digit mobile number.';render();return}
-  if(reg&&!f.name.trim()){err='Please enter your name.';render();return}
-  if(f.password.length<(reg?6:1)){err=reg?'Password must be at least 6 characters.':'Please enter your password.';render();return}
+  if(mode==='otp'){
+   if(step==='phone'){if(f.phone.replace(/\D/g,'').length<10)return fail('Please enter a valid 10-digit mobile number.');return send()}
+   if(f.code.replace(/\D/g,'').length!==6)return fail('Please enter the 6-digit code.');
+   if(needName&&!f.name.trim())return fail('Please enter your name.');
+   busy=true;err='';render();
+   const r=await TC.otpVerify(f.phone,f.code,needName?f.name.trim():'');
+   busy=false;
+   if(r.err)return fail(r.err);
+   if(r.needName){needName=true;render();const n=$('n');if(n)n.focus();return}
+   clearInterval(timer);location.replace(TC.HOME[r.user.role]);return;
+  }
+  if(f.phone.replace(/\D/g,'').length<10)return fail('Please enter a valid 10-digit mobile number.');
+  if(reg&&!f.name.trim())return fail('Please enter your name.');
+  if(f.password.length<(reg?6:1))return fail(reg?'Password must be at least 6 characters.':'Please enter your password.');
   busy=true;err='';render();
   const r=reg?await TC.register(f.name.trim(),f.phone,f.password):await TC.login(f.phone,f.password);
   busy=false;
-  if(r.err){err=r.err;render();return}
+  if(r.err)return fail(r.err);
   location.replace(TC.HOME[r.user.role]);
  };
 }

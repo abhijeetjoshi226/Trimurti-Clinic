@@ -70,3 +70,14 @@ create table if not exists settings (
   key    text primary key,
   value  jsonb not null
 );
+
+-- v4: one-time codes for mobile OTP login (one live code per number, only a hash is kept).
+create table if not exists otp_codes (
+  phone       text primary key,
+  code_hash   text not null,
+  expires_at  timestamptz not null,
+  attempts    int not null default 0,                  -- wrong guesses on this code
+  sent_at     timestamptz not null default now(),
+  hour_start  timestamptz not null default now(),       -- start of the current 1-hour send window
+  sends       int not null default 1                    -- codes sent in that window
+);

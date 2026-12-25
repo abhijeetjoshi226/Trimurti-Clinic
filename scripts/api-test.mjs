@@ -9,12 +9,13 @@ async function call(path, { token, method = 'GET', body } = {}) {
   const r = await fetch(API + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body && JSON.stringify(body) });
   return { status: r.status, ...(await r.json().catch(() => ({}))) };
 }
-const P1 = '9111100001', P2 = '9111100002', R1 = '9111100003';
+const P1 = '9111100001', P2 = '9111100002', R1 = '9111100003', P3 = '9111100004';
 const db = await client();
 const cleanup = async () => {
-  await db.query(`delete from appointments where user_id in (select id from users where phone = any($1)) or phone = any($1) or name like 'Test %'`, [[P1, P2, R1]]);
-  await db.query(`delete from members where user_id in (select id from users where phone = any($1))`, [[P1, P2, R1]]);
-  await db.query(`delete from users where phone = any($1)`, [[P1, P2, R1]]);
+  await db.query(`delete from appointments where user_id in (select id from users where phone = any($1)) or phone = any($1) or name like 'Test %'`, [[P1, P2, R1, P3]]);
+  await db.query(`delete from members where user_id in (select id from users where phone = any($1))`, [[P1, P2, R1, P3]]);
+  await db.query(`delete from users where phone = any($1)`, [[P1, P2, R1, P3]]);
+  await db.query(`delete from otp_codes where phone = any($1)`, [[P1, P2, R1, P3]]).catch(() => {});
 };
 await cleanup();
 const locBefore = (await db.query(`select value from settings where key='clinic_location'`)).rows[0]?.value;
@@ -89,6 +90,25 @@ try {
   const s1 = await call('/state', { token: p1.token });
   ok(s1.appts.find(a => a.mine)?.status === 'in', 'patient 1 sees "with doctor"');
   ok((await call(`/appointments/${b2.ok.id}/cancel`, { token: p2.token, method: 'POST' })).ok?.status === 'cancelled', 'patient 2 cancels own booking');
+  // Privacy page, OTP login (only when the server runs with OTP_PROVIDER=test) and account deletion.
+  const pv = await fetch(API + '/privacy'); ok(pv.ok && (await pv.text()).includes('Privacy policy'), 'privacy policy page is public');
+  const opt = await call('/auth/options');
+  if (opt.otp) {
+    const s1o = await call('/auth/otp/send', { method: 'POST', body: { phone: P3 } });
+    ok(s1o.ok && /^\d{6}$/.test(s1o.test_code || ''), 'OTP sent');
+    ok((await call('/auth/otp/send', { method: 'POST', body: { phone: P3 } })).status === 429, 'second OTP within 30 s refused');
+    const bad = s1o.test_code === '000000' ? '111111' : '000000';
+    ok((await call('/auth/otp/verify', { method: 'POST', body: { phone: P3, code: bad } })).status === 400, 'wrong OTP rejected');
+    ok((await call('/auth/otp/verify', { method: 'POST', body: { phone: P3, code: s1o.test_code } })).needName === true, 'new number asks for a name');
+    const v = await call('/auth/otp/verify', { method: 'POST', body: { phone: P3, code: s1o.test_code, name: 'Test Otp Patient' } });
+    ok(v.user?.role === 'patient' && !!v.token, 'OTP creates patient account');
+    ok((await call('/auth/otp/verify', { method: 'POST', body: { phone: P3, code: s1o.test_code } })).status === 400, 'used OTP cannot be reused');
+    ok((await call('/members', { token: v.token })).members?.length === 1, 'OTP patient has self as first member');
+    ok((await call('/auth/login', { method: 'POST', body: { phone: P3, password: '' } })).status === 401, 'OTP account has no password login');
+    ok((await call('/me/delete', { token: D, method: 'POST' })).status === 403, 'doctor cannot delete own account here');
+    ok((await call('/me/delete', { token: v.token, method: 'POST' })).ok, 'patient deletes account');
+    ok((await call('/state', { token: v.token })).status === 401, 'deleted account is logged out');
+  } else console.log('SKIP OTP checks (server has no OTP provider)');
 } finally {
   await cleanup();
   const today = `(now() at time zone 'Asia/Kolkata')::date`;

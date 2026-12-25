@@ -5,7 +5,8 @@ import { cors } from "hono/cors";
 import { Pool, type PoolClient } from "pg";
 import { SignJWT, jwtVerify } from "jose";
 import { attachDatabasePool } from "@neon/functions";
-import { scrypt as _scrypt, randomBytes, timingSafeEqual } from "node:crypto";
+import { scrypt as _scrypt, randomBytes, randomInt, createHmac, timingSafeEqual } from "node:crypto";
+import { PRIVACY_HTML } from "./privacy";
 import { promisify } from "node:util";
 
 const scrypt = promisify(_scrypt) as (p: string, s: Buffer, n: number) => Promise<Buffer>;
@@ -38,7 +39,8 @@ async function hashPass(p: string) {
   return salt.toString("hex") + ":" + (await scrypt(p, salt, 64)).toString("hex");
 }
 async function checkPass(p: string, stored: string) {
-  const [s, h] = stored.split(":");
+  const [s, h] = String(stored || "").split(":");
+  if (!s || !h) return false;                       // accounts made with OTP have no password
   const got = await scrypt(p, Buffer.from(s, "hex"), 64);
   return timingSafeEqual(got, Buffer.from(h, "hex"));
 }
@@ -126,6 +128,76 @@ app.post("/auth/login", async c => {
   if (!rows[0] || !(await checkPass(String(b.password ?? ""), rows[0].pass_hash)))
     return err(c, "Wrong mobile number or password.", 401);
   const u = pubUser(rows[0]);
+  return c.json({ token: await sign(u), user: u });
+});
+
+/* ---------- mobile OTP login ----------
+   OTP_PROVIDER=msg91 sends the code by SMS through MSG91 (needs MSG91_AUTHKEY and MSG91_TEMPLATE_ID,
+   a DLT-approved template with one ##OTP## variable). OTP_PROVIDER=test is for local testing only:
+   no SMS is sent and the code is returned in the response. With no provider, OTP login is off. */
+const OTP_PROVIDER = (process.env.OTP_PROVIDER || "").toLowerCase();
+const otpOn = () => OTP_PROVIDER === "test" || (OTP_PROVIDER === "msg91" && !!process.env.MSG91_AUTHKEY && !!process.env.MSG91_TEMPLATE_ID);
+const otpHash = (phone: string, code: string) => createHmac("sha256", secret).update(phone + ":" + code).digest("hex");
+async function sendSms(phone: string, code: string) {
+  if (OTP_PROVIDER === "test") return true;
+  const u = new URL("https://control.msg91.com/api/v5/otp");
+  u.searchParams.set("template_id", process.env.MSG91_TEMPLATE_ID || "");
+  u.searchParams.set("mobile", "91" + phone);
+  u.searchParams.set("otp", code);
+  u.searchParams.set("otp_expiry", "5");
+  const r = await fetch(u, { method: "POST", headers: { authkey: process.env.MSG91_AUTHKEY || "", "content-type": "application/json" }, body: "{}" }).catch(() => null);
+  const j: any = r ? await r.json().catch(() => ({})) : {};
+  if (!r || !r.ok || j.type === "error") { console.error("msg91 send failed", r && r.status, j.message); return false; }
+  return true;
+}
+
+app.get("/auth/options", c => c.json({ otp: otpOn() }));
+app.get("/privacy", c => c.html(PRIVACY_HTML(process.env.CLINIC_CONTACT || "")));
+
+app.post("/auth/otp/send", async c => {
+  if (!otpOn()) return err(c, "OTP login is not available yet. Please use your password.");
+  const b = await c.req.json().catch(() => ({}));
+  const phone = mobile(b.phone);
+  if (!phone) return err(c, BAD_MOBILE);
+  const { rows } = await pool.query(`select * from otp_codes where phone=$1`, [phone]);
+  const o = rows[0], now = Date.now();
+  if (o && now - new Date(o.sent_at).getTime() < 30_000) return err(c, "Please wait 30 seconds before asking for a new code.", 429);
+  const newHour = !o || now - new Date(o.hour_start).getTime() > 3_600_000;
+  if (o && !newHour && o.sends >= 5) return err(c, "Too many codes sent. Please try again in an hour.", 429);
+  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+  if (!(await sendSms(phone, code))) return err(c, "Could not send the SMS. Please try again.", 502);
+  await pool.query(
+    `insert into otp_codes (phone, code_hash, expires_at, attempts, sent_at, hour_start, sends)
+     values ($1,$2, now() + interval '5 minutes', 0, now(), now(), 1)
+     on conflict (phone) do update set code_hash=$2, expires_at=now() + interval '5 minutes', attempts=0, sent_at=now(),
+       hour_start = case when $3 then now() else otp_codes.hour_start end,
+       sends = case when $3 then 1 else otp_codes.sends + 1 end`,
+    [phone, otpHash(phone, code), newHour]);
+  return c.json(OTP_PROVIDER === "test" ? { ok: true, test_code: code } : { ok: true });
+});
+
+app.post("/auth/otp/verify", async c => {
+  if (!otpOn()) return err(c, "OTP login is not available yet. Please use your password.");
+  const b = await c.req.json().catch(() => ({}));
+  const phone = mobile(b.phone), code = String(b.code ?? "").replace(/\D/g, ""), name = clean(b.name);
+  if (!phone) return err(c, BAD_MOBILE);
+  const { rows } = await pool.query(`select * from otp_codes where phone=$1`, [phone]);
+  const o = rows[0];
+  if (!o || new Date(o.expires_at).getTime() < Date.now()) return err(c, "This code has expired. Please ask for a new one.");
+  if (o.attempts >= 5) return err(c, "Too many wrong tries. Please ask for a new code.");
+  const ok = code.length === 6 && timingSafeEqual(Buffer.from(otpHash(phone, code)), Buffer.from(o.code_hash));
+  if (!ok) { await pool.query(`update otp_codes set attempts=attempts+1 where phone=$1`, [phone]); return err(c, "Wrong code. Please check the SMS and try again."); }
+  let { rows: us } = await pool.query(`select * from users where phone=$1`, [phone]);
+  if (us[0] && !us[0].active) return err(c, "This account is switched off. Please contact the clinic.", 403);
+  if (!us[0]) {
+    if (!name) return c.json({ needName: true });          // new number: ask for a name, the code stays valid
+    ({ rows: us } = await pool.query(
+      `insert into users (phone, name, role, pass_hash) values ($1,$2,'patient','') on conflict (phone) do nothing returning *`, [phone, name]));
+    if (!us[0]) return err(c, "Please try again.");
+    await ensureSelf(pool, pubUser(us[0]));
+  }
+  await pool.query(`delete from otp_codes where phone=$1`, [phone]);
+  const u = pubUser(us[0]);
   return c.json({ token: await sign(u), user: u });
 });
 
@@ -344,6 +416,21 @@ app.post("/me/password", async c => {
   if (!(await checkPass(String(b.old ?? ""), rows[0].pass_hash))) return err(c, "Current password is wrong.");
   if (String(b.password ?? "").length < 6) return err(c, "New password must be at least 6 characters.");
   await pool.query(`update users set pass_hash=$2 where id=$1`, [u.id, await hashPass(String(b.password))]);
+  return c.json({ ok: true });
+});
+
+// Delete my account (patients only): removes the login and family list, cancels open bookings,
+// and blanks name and phone on past visits. Staff accounts are switched off by the doctor instead.
+app.post("/me/delete", async c => {
+  const u = c.get("user");
+  if (u.role !== "patient") return err(c, "Staff accounts are managed by the doctor.", 403);
+  await tx(async db => {
+    await db.query(`update appointments set status='cancelled' where user_id=$1 and status='booked'`, [u.id]);
+    await db.query(`update appointments set user_id=null, member_id=null, name='Deleted patient', phone='', age='' where user_id=$1`, [u.id]);
+    await db.query(`delete from members where user_id=$1`, [u.id]);
+    await db.query(`delete from otp_codes where phone=$1`, [u.phone]);
+    await db.query(`delete from users where id=$1`, [u.id]);
+  });
   return c.json({ ok: true });
 });
 
