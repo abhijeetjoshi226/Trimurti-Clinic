@@ -1,0 +1,44 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#1D7FD1"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="apple-touch-icon" href="icons/icon-192.png"><link rel="stylesheet" href="css/style.css"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet"><title>Trimurti Clinic · Log in</title></head><body><div class="app" id="app"></div><script src="js/config.js"></script><script src="js/i18n.js"></script><script src="js/demo.js"></script><script src="js/tc.js"></script><script>
+const {icon,esc}=TC;
+// Already logged in: go straight to this person's screens.
+{const u=TC.user();if(u&&localStorage.getItem('tc_token'))location.replace(TC.HOME[u.role]);}
+let mode='login',err='',busy=false,f={name:'',phone:'',password:''};
+function render(){
+ const reg=mode==='register';
+ document.getElementById('app').innerHTML=`<div class="sb"><span>9:41</span><span>●●● &nbsp;100%</span></div>
+<div class="hdr" style="padding:calc(30px + var(--safe-t,0px)) 24px 36px;border-radius:0 0 40px 40px">
+  <img src="img/logo.png" width="64" height="64" style="border-radius:50%;margin-bottom:14px;box-shadow:0 6px 18px rgba(0,0,0,.25)" alt="">
+  <h1 style="font-size:28px">त्रिमूर्ती क्लिनिक</h1><p style="color:var(--gold);opacity:1;font-weight:700;margin-top:4px">जनरल | आयुर्वेद | होमिओपॅथी</p>
+  <p style="margin-top:8px">${reg?'Create your patient account to book appointments.':'Log in to book, give tokens or run the queue.'}</p></div>
+<main class="scroll"><div class="card" style="margin-top:-20px;position:relative">
+  <div class="seg"><button data-m="login" class="${reg?'':'on'}">Log in</button><button data-m="register" class="${reg?'on':''}">New patient</button></div>
+  ${err?`<div class="banner err">${esc(err)}</div>`:''}
+  ${reg?`<div class="field"><label>Full name</label><input id="n" value="${esc(f.name)}" placeholder="e.g. Sunita Patil" autocomplete="name"></div>`:''}
+  <div class="field"><label>Mobile number</label><input id="p" inputmode="tel" value="${esc(f.phone)}" placeholder="98XXX XXXXX" autocomplete="tel"></div>
+  <div class="field"><label>Password</label><input id="w" type="password" value="${esc(f.password)}" placeholder="${reg?'At least 6 characters':'Your password'}" autocomplete="${reg?'new-password':'current-password'}"></div>
+  <button class="btn" id="go" ${busy?'disabled':''}>${busy?'Please wait…':reg?'Create account':'Log in'}</button></div>
+  ${window.TC_TEST_BUTTONS!==false?`<div class="sec" style="justify-content:center">Test the app</div>
+  <div style="display:flex;gap:8px">${[['patient','user','Patient'],['reception','list','Reception'],['doctor','heart','Doctor']].map(r=>`<button class="btn sec2" style="flex:1;flex-direction:column;gap:4px;padding:12px 4px;font-size:13px" data-demo="${r[0]}">${icon(r[1],22)}${r[2]}</button>`).join('')}</div>
+  <p class="empty" style="padding:8px 4px 0;font-size:12px">Opens each role with sample patients on this phone. Nothing is saved to the clinic.</p>`:''}
+  <div class="sec" style="justify-content:center">Language</div>
+  <div class="seg">${I18N.LANGS.map(l=>`<button data-l="${l[0]}" class="${l[0]===I18N.lang()?'on':''}">${l[1]}</button>`).join('')}</div>
+  <p class="empty" style="padding-top:8px">${reg?'Reception and doctor accounts are created by the doctor.':'Staff: use the mobile number and password the doctor gave you.'}</p></main>`;
+ const $=id=>document.getElementById(id);
+ const sync=()=>{if($('n'))f.name=$('n').value;f.phone=$('p').value;f.password=$('w').value};
+ document.querySelectorAll('[data-demo]').forEach(b=>b.onclick=()=>TC.demo(b.dataset.demo));
+ document.querySelectorAll('[data-l]').forEach(b=>b.onclick=()=>I18N.setLang(b.dataset.l));
+ document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{sync();mode=b.dataset.m;err='';render()});
+ $('w').onkeydown=e=>{if(e.key==='Enter')$('go').click()};
+ $('go').onclick=async()=>{sync();
+  if(f.phone.replace(/\D/g,'').length<10){err='Please enter a valid 10-digit mobile number.';render();return}
+  if(reg&&!f.name.trim()){err='Please enter your name.';render();return}
+  if(f.password.length<(reg?6:1)){err=reg?'Password must be at least 6 characters.':'Please enter your password.';render();return}
+  busy=true;err='';render();
+  const r=reg?await TC.register(f.name.trim(),f.phone,f.password):await TC.login(f.phone,f.password);
+  busy=false;
+  if(r.err){err=r.err;render();return}
+  location.replace(TC.HOME[r.user.role]);
+ };
+}
+render();
+</script></body></html>

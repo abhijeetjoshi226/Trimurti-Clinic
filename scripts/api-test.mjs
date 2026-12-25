@@ -1,0 +1,103 @@
+// End-to-end check of the clinic API for all three roles, then removes the test data.
+// Usage: node scripts/api-test.mjs [apiBaseUrl]   (default http://localhost:8787)
+import { env, client } from './db.mjs';
+const API = (process.argv[2] || 'http://localhost:8787').replace(/\/$/, '');
+const e = env();
+let fails = 0;
+const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!cond) fails++; };
+async function call(path, { token, method = 'GET', body } = {}) {
+  const r = await fetch(API + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body && JSON.stringify(body) });
+  return { status: r.status, ...(await r.json().catch(() => ({}))) };
+}
+const P1 = '9111100001', P2 = '9111100002', R1 = '9111100003';
+const db = await client();
+const cleanup = async () => {
+  await db.query(`delete from appointments where user_id in (select id from users where phone = any($1)) or phone = any($1) or name like 'Test %'`, [[P1, P2, R1]]);
+  await db.query(`delete from members where user_id in (select id from users where phone = any($1))`, [[P1, P2, R1]]);
+  await db.query(`delete from users where phone = any($1)`, [[P1, P2, R1]]);
+};
+await cleanup();
+const locBefore = (await db.query(`select value from settings where key='clinic_location'`)).rows[0]?.value;
+const before = (await db.query(`select * from clinic_days where day = (now() at time zone 'Asia/Kolkata')::date`)).rows[0];
+try {
+  ok((await call('/health')).ok, 'health');
+  ok((await call('/state')).status === 401, 'state needs login');
+  const doc = await call('/auth/login', { method: 'POST', body: { phone: e.DOCTOR_PHONE, password: e.DOCTOR_PASSWORD } });
+  ok(doc.user?.role === 'doctor', 'doctor login');
+  ok((await call('/auth/login', { method: 'POST', body: { phone: e.DOCTOR_PHONE, password: 'wrong-pass' } })).status === 401, 'wrong password rejected');
+  const D = doc.token;
+  ok((await call('/clinic', { token: D, method: 'PUT', body: { open: true, start: '00:00', end: '23:59', capacity: 20, online: 4 } })).ok, 'doctor opens clinic');
+  const rec = await call('/staff', { token: D, method: 'POST', body: { name: 'Test Reception', phone: R1, password: 'recep123', role: 'reception' } });
+  ok(rec.ok?.role === 'reception', 'doctor adds receptionist');
+  const R = (await call('/auth/login', { method: 'POST', body: { phone: R1, password: 'recep123' } })).token;
+  ok(!!R, 'receptionist login');
+  const p1 = await call('/auth/register', { method: 'POST', body: { name: 'Test Patient One', phone: P1, password: 'pat123' } });
+  const p2 = await call('/auth/register', { method: 'POST', body: { name: 'Test Patient Two', phone: P2, password: 'pat123' } });
+  ok(p1.user?.role === 'patient' && p2.user?.role === 'patient', 'two patients register');
+  ok((await call('/auth/register', { method: 'POST', body: { name: 'X', phone: P1, password: 'pat123' } })).status === 400, 'duplicate mobile rejected');
+  ok((await call('/auth/register', { method: 'POST', body: { name: 'X', phone: '+91 91111 00001', password: 'pat123' } })).status === 400, 'same mobile with +91 rejected as duplicate');
+  ok((await call('/auth/register', { method: 'POST', body: { name: 'X', phone: '911110000', password: 'pat123' } })).status === 400, '9-digit mobile rejected');
+  ok((await call('/auth/register', { method: 'POST', body: { name: 'X', phone: '5111100001', password: 'pat123' } })).status === 400, 'mobile starting with 5 rejected');
+  ok((await call('/staff', { token: D, method: 'POST', body: { name: 'X', phone: P1, password: 'recep123' } })).status === 400, 'staff cannot reuse a patient mobile');
+  let st1 = await call('/state', { token: p1.token });
+  const self1 = st1.members?.[0];
+  ok(st1.members?.length === 1 && self1.name === 'Test Patient One' && self1.age === null, 'account holder is added to Family automatically');
+  const slots = st1.slots.filter(x => !x.past);
+  ok(slots.length > 2 && slots[0].cap === 1, `${st1.slots.length} slots of 30 min, ${slots[0]?.cap} online per slot`);
+  const [S1, S2, S3] = slots.map(x => x.t);
+  ok((await call('/appointments', { token: p1.token, method: 'POST', body: { member_id: self1.id, slot: S1 } })).status === 400, 'booking without age is refused');
+  ok((await call('/members/' + self1.id, { token: p1.token, method: 'PUT', body: { name: 'Test Patient One', age: 30, gender: 'male', allergies: 'Penicillin', bp: true, sugar: false, surgery: '', notes: '' } })).ok?.age === 30, 'patient fills own health details');
+  ok((await call('/members', { token: p1.token, method: 'POST', body: { name: 'Test Child', age: 200 } })).status === 400, 'bad age rejected');
+  const kid = (await call('/members', { token: p1.token, method: 'POST', body: { name: 'Test Child', age: 6, gender: 'female', sugar: true } })).ok;
+  ok(kid?.name === 'Test Child', 'patient adds a family member');
+  const b1 = await call('/appointments', { token: p1.token, method: 'POST', body: { member_id: self1.id, slot: S1, reason: 'Fever & cold' } });
+  ok(/^TC-\d{6}-\d{3}$/.test(b1.ok?.id || '') && b1.ok.slot === S1, 'patient 1 books self in slot ' + S1 + ' ' + b1.ok?.id);
+  ok((await call('/appointments', { token: p1.token, method: 'POST', body: { member_id: self1.id, slot: S2 } })).status === 400, 'same member cannot book twice');
+  ok((await call('/appointments', { token: p1.token, method: 'POST', body: { member_id: kid.id, slot: S1 } })).status === 400, 'full slot rejected');
+  const bk = await call('/appointments', { token: p1.token, method: 'POST', body: { member_id: kid.id, slot: S2 } });
+  ok(bk.ok?.name === 'Test Child' && bk.ok.age === '6', 'patient 1 books child separately in slot ' + S2);
+  ok((await call('/appointments', { token: p2.token, method: 'POST', body: { member_id: self1.id, slot: S3 } })).status === 400, "patient 2 cannot book patient 1's member");
+  const self2 = (await call('/members', { token: p2.token })).members[0];
+  await call('/members/' + self2.id, { token: p2.token, method: 'PUT', body: { name: 'Test Patient Two', age: 41 } });
+  const b2 = await call('/appointments', { token: p2.token, method: 'POST', body: { member_id: self2.id, slot: S3 } });
+  ok(!!b2.ok, 'patient 2 books');
+  st1 = await call('/state', { token: p1.token });
+  ok(st1.mine?.length === 2, 'patient 1 sees both family bookings');
+  ok((await call('/members/' + kid.id + '/remove', { token: p1.token, method: 'POST' })).status === 400, 'member with a booking cannot be removed');
+  const s2 = await call('/state', { token: p2.token });
+  const other = s2.appts.find(a => !a.mine && a.token === null && a.status === 'booked');
+  ok(s2.me === b2.ok.id && other && other.name === 'Patient' && other.phone === '' && other.health === null, 'patient 2 sees own booking, not patient 1 details');
+  const sr = await call('/state', { token: R });
+  const h = sr.appts.find(a => a.id === b1.ok.id)?.health;
+  ok(h?.allergies === 'Penicillin' && h.bp === true, 'reception sees health details');
+  ok((await call('/clinic/location', { token: p1.token, method: 'PUT', body: { lat: 18.5, lng: 73.8 } })).status === 403, 'patient cannot set clinic location');
+  ok((await call('/clinic/location', { token: D, method: 'PUT', body: { lat: 18.520430, lng: 73.856743 } })).ok?.lat === 18.52043, 'doctor sets clinic location');
+  ok((await call('/state', { token: p1.token })).clinic?.loc?.lng === 73.856743, 'patient sees clinic location');
+  ok((await call(`/appointments/${b1.ok.id}/cancel`, { token: p2.token, method: 'POST' })).status === 400, 'patient 2 cannot cancel patient 1');
+  ok((await call('/queue/next', { token: p1.token, method: 'POST' })).status === 403, 'patient cannot call next');
+  ok((await call('/clinic', { token: R, method: 'PUT', body: { open: false } })).status === 403, 'reception cannot change clinic settings');
+  ok((await call('/staff', { token: R })).status === 403, 'reception cannot see staff list');
+  const ci = await call(`/appointments/${b1.ok.id}/checkin`, { token: R, method: 'POST' });
+  ok(ci.ok?.token > 0, 'reception gives token ' + ci.ok?.token);
+  const w = await call('/appointments/walkin', { token: R, method: 'POST', body: { name: 'Test Walkin', phone: '9111100009', reason: 'Cough' } });
+  ok(w.ok?.token === ci.ok.token + 1, 'reception adds walk-in with next token');
+  ok(!!(await call(`/appointments/${w.ok.id}/priority`, { token: D, method: 'POST' })).ok?.priority, 'doctor marks walk-in as priority');
+  const n1 = await call('/queue/next', { token: D, method: 'POST' });
+  ok(n1.ok?.id === w.ok.id, 'priority patient is called first');
+  const n2 = await call('/queue/next', { token: D, method: 'POST' });
+  ok(n2.ok?.id === b1.ok.id, 'then patient 1');
+  const s1 = await call('/state', { token: p1.token });
+  ok(s1.appts.find(a => a.mine)?.status === 'in', 'patient 1 sees "with doctor"');
+  ok((await call(`/appointments/${b2.ok.id}/cancel`, { token: p2.token, method: 'POST' })).ok?.status === 'cancelled', 'patient 2 cancels own booking');
+} finally {
+  await cleanup();
+  const today = `(now() at time zone 'Asia/Kolkata')::date`;
+  if (before) await db.query(`update clinic_days set open=$1, start_time=$2, capacity=$3, online=$4, avg_min=$5, next_seq=$6, next_token=$7, end_time=$8 where day = ${today}`,
+    [before.open, before.start_time, before.capacity, before.online, before.avg_min, before.next_seq, before.next_token, before.end_time]);
+  else await db.query(`delete from clinic_days where day = ${today} and not exists (select 1 from appointments where day = ${today})`);
+  if (locBefore) await db.query(`update settings set value=$1 where key='clinic_location'`, [locBefore]);
+  else await db.query(`delete from settings where key='clinic_location'`);
+  await db.end();
+}
+console.log(fails ? `${fails} check(s) failed` : 'All checks passed. Test data removed.');
+process.exit(fails ? 1 : 0);

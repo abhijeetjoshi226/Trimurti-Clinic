@@ -1,0 +1,50 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#1D7FD1"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="apple-touch-icon" href="icons/icon-192.png"><link rel="stylesheet" href="css/style.css"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet"><title>Patient · Family</title></head><body><div class="app" id="app"></div><script src="js/config.js"></script><script src="js/i18n.js"></script><script src="js/demo.js"></script><script src="js/tc.js"></script><script src="js/trip.js"></script><script>
+const {icon,esc,shell,healthBadges,GENDER}=TC;
+let edit=null,err='';   // edit: member being added/edited in the sheet
+const blank={name:'',age:'',gender:'',allergies:'',bp:false,sugar:false,surgery:'',notes:''};
+function card(m,i){
+ const s=TC.load(),busy=TC.mine(s).some(a=>a.member_id===m.id);
+ return `<div class="item" style="align-items:flex-start"><div class="tk" style="border-radius:50%;font-size:17px">${esc(m.name.trim()[0]||'?').toUpperCase()}</div>
+  <div class="mid"><div class="nm">${esc(m.name)}${i===0?' <span class="badge teal">You</span>':''}</div>
+  <div class="sub">${m.age==null?'<span style="color:var(--red);font-weight:700">Add age &amp; health details</span>':`${m.age} yrs${m.gender?' · '+GENDER[m.gender]:''}`}${busy?' · <b style="color:var(--green)">Booked today</b>':''}</div>
+  <div class="hb">${healthBadges(m)||(m.age==null?'':'<span class="badge green">No health issues noted</span>')}</div></div>
+  <button class="btn sm ghost" data-e="${m.id}">Edit</button></div>`;
+}
+function yn(k,label){return `<div class="yn"><b>${label}</b><div class="seg">${[[false,'No'],[true,'Yes']].map(o=>`<button data-yn="${k}" data-v="${o[0]}" class="${!!edit[k]===o[0]?'on':''}">${o[1]}</button>`).join('')}</div></div>`}
+function render(){
+ const s=TC.load(),ms=s.members||[];
+ const hdr=`<div class="hdr"><div class="row"><div><p>${ms.length} member${ms.length===1?'':'s'}</p><h1>My family</h1></div><div class="avatar">${icon('users')}</div></div></div>`;
+ const body=`<p style="color:var(--mut);font-size:13px;margin:-4px 2px 12px">Add everyone you book for. Each person is booked separately, and the doctor sees their health details.</p>
+  ${s.loading?'<div class="empty">Loading…</div>':ms.map(card).join('')}
+  <button class="btn" id="add" style="margin-top:6px">${icon('plus',20)} Add family member</button>`;
+ const sh=edit?`<div class="sheet-bg" id="bg"><div class="sheet"><h3>${edit.id?'Edit details':'Add family member'}</h3>${err?`<div class="banner err">${esc(err)}</div>`:''}
+  <div class="field"><label>Full name</label><input id="mn" value="${esc(edit.name)}" placeholder="e.g. Sunita Patil"></div>
+  <div class="field"><label>Age</label><input id="ma" inputmode="numeric" maxlength="3" value="${esc(edit.age??'')}" placeholder="Years"></div>
+  <div class="field"><label>Gender</label><div class="seg" style="margin:0">${Object.entries(GENDER).map(([k,v])=>`<button data-g="${k}" class="${edit.gender===k?'on':''}">${v}</button>`).join('')}</div></div>
+  <div class="field"><label>Any allergy</label><input id="mal" value="${esc(edit.allergies)}" placeholder="e.g. Penicillin, dust (leave blank if none)"></div>
+  ${yn('bp','Blood pressure (BP)')}${yn('sugar','Sugar / diabetes')}
+  <div class="field" style="margin-top:10px"><label>Major operation recently</label><input id="msu" value="${esc(edit.surgery)}" placeholder="e.g. Knee surgery, March 2026 (blank if none)"></div>
+  <div class="field"><label>Other illness or regular medicines</label><input id="mno" value="${esc(edit.notes)}" placeholder="e.g. Asthma, thyroid tablets"></div>
+  <button class="btn" id="msave">Save</button>
+  ${edit.id&&edit.id!==(ms[0]||{}).id?'<button class="btn danger" id="mdel" style="margin-top:10px">Remove from family</button>':''}</div></div>`:'';
+ document.getElementById('app').innerHTML=shell('patient','patient-family.html',hdr,body,sh);
+ const $=id=>document.getElementById(id);
+ $('add').onclick=()=>{edit={...blank};err='';render()};
+ document.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>{const m=ms.find(x=>x.id===+b.dataset.e);edit={...blank,...m,allergies:m.allergies||'',surgery:m.surgery||'',notes:m.notes||''};err='';render()});
+ if(!edit)return;
+ const sync=()=>{edit.name=$('mn').value;edit.age=$('ma').value;edit.allergies=$('mal').value;edit.surgery=$('msu').value;edit.notes=$('mno').value};
+ ['mn','ma','mal','msu','mno'].forEach(id=>$(id).oninput=sync);
+ $('bg').onclick=e=>{if(e.target.id==='bg'){edit=null;render()}};
+ document.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>{sync();edit.gender=b.dataset.g;render()});
+ document.querySelectorAll('[data-yn]').forEach(b=>b.onclick=()=>{sync();edit[b.dataset.yn]=b.dataset.v==='true';render()});
+ $('msave').onclick=async e=>{sync();
+  if(!edit.name.trim()){err='Enter the member\'s name.';render();return}
+  if(!/^\d{1,3}$/.test(String(edit.age).trim())||+edit.age>120){err='Enter a valid age (0 to 120).';render();return}
+  e.currentTarget.disabled=true;const d={...edit,age:+edit.age};
+  const r=edit.id?await TC.saveMember(edit.id,d):await TC.addMember(d);
+  if(r.err){err=r.err;render();return}const nm=edit.name.trim();edit=null;render();TC.toast(nm+' saved')};
+ const del=$('mdel');if(del)del.onclick=async()=>{if(!confirm(I18N.t('Remove this member from your family?')))return;del.disabled=true;
+  const r=await TC.removeMember(edit.id);if(r.err){err=r.err;render();return}edit=null;render()};
+}
+render();TC.onChange(render);
+</script><script>if("serviceWorker"in navigator&&top===window&&!(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.isNativePlatform()))navigator.serviceWorker.register("sw.js").catch(()=>{})</script></body></html>

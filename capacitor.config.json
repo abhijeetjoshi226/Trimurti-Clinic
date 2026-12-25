@@ -1,0 +1,13 @@
+{
+  "appId": "com.trimurticlinic.app",
+  "appName": "Trimurti Clinic",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css"
+    }
+  }
+}

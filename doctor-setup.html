@@ -1,30 +1,41 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#1D7FD1"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="apple-touch-icon" href="icons/icon-192.png"><link rel="stylesheet" href="css/style.css"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet"><title>Doctor · Day setup</title></head><body><div class="app" id="app"></div><script src="js/tc.js"></script><script>
-const {icon,esc,shell}=TC;
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#1D7FD1"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="apple-touch-icon" href="icons/icon-192.png"><link rel="stylesheet" href="css/style.css"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet"><title>Doctor · Day setup</title></head><body><div class="app" id="app"></div><script src="js/config.js"></script><script src="js/i18n.js"></script><script src="js/demo.js"></script><script src="js/tc.js"></script><script>
+const {icon,esc,shell,fmtTime}=TC;
+const mins=t=>{const[h,m]=String(t).split(':').map(Number);return h*60+m};
 let d=null,saved=false;
 function render(){
- const s=TC.load();if(!d)d={...s.clinic};
+ const s=TC.load();if(s.loading){document.getElementById('app').innerHTML=shell('doctor','doctor-setup.html','<div class="hdr"><h1>Set up today&rsquo;s clinic</h1></div>','<div class="empty">Loading…</div>');return}if(!d)d={...s.clinic};
  const hdr=`<div class="hdr"><div class="row"><div><p>Good morning, Doctor</p><h1>Set up today's clinic</h1></div><div class="avatar">${icon('heart')}</div></div></div>`;
- const walk=d.capacity-d.online;
+ const walk=d.capacity-d.online,span=mins(d.end)-mins(d.start),n=span>=30?Math.floor(span/30)+(span%30?1:0):0,per=n?Math.ceil(d.online/n):0;
  const pr=TC.live(s).filter(a=>['booked','arrived'].includes(a.status));
  const body=`<div class="card" style="margin-top:-24px;position:relative">
-  <div class="field"><label>Clinic start time</label><input type="time" id="t" value="${d.start}"></div>
-  <div class="stepper"><div class="l"><b>Patients today</b><span>Total you can attend</span></div><div class="c"><button data-k="capacity" data-v="-1">−</button><output>${d.capacity}</output><button data-k="capacity" data-v="1">+</button></div></div>
-  <div class="stepper"><div class="l"><b>Online appointments</b><span>Allowed through the app</span></div><div class="c"><button data-k="online" data-v="-1">−</button><output>${d.online}</output><button data-k="online" data-v="1">+</button></div></div>
-  <div class="stepper"><div class="l"><b>Minutes per patient</b><span>Used for wait estimates</span></div><div class="c"><button data-k="avg" data-v="-1">−</button><output>${d.avg}</output><button data-k="avg" data-v="1">+</button></div></div>
+  <div style="display:flex;gap:10px"><div class="field" style="flex:1"><label>Start time</label><input type="time" id="t" value="${d.start}"></div><div class="field" style="flex:1"><label>End time</label><input type="time" id="te" value="${d.end}"></div></div>
+  <div class="stepper"><div class="l"><b>Patients today</b><span>Total you can attend</span></div><div class="c"><button data-k="capacity" data-v="-1">−</button><input inputmode="numeric" data-n="capacity" value="${d.capacity}"><button data-k="capacity" data-v="1">+</button></div></div>
+  <div class="stepper"><div class="l"><b>Online appointments</b><span>Allowed through the app</span></div><div class="c"><button data-k="online" data-v="-1">−</button><input inputmode="numeric" data-n="online" value="${d.online}"><button data-k="online" data-v="1">+</button></div></div>
   <div class="kv" style="margin-top:6px"><span>Reserved for walk-ins</span><b>${walk}</b></div>
+  ${n?`<div class="kv"><span>30-minute slots</span><b>${n} · up to ${per} online each</b></div><div class="kv"><span>About</span><b>${Math.max(1,Math.floor(span/Math.max(1,d.capacity)))} min per patient</b></div>`:'<div class="banner err" style="margin-top:8px">End time must be at least 30 minutes after the start time.</div>'}
   <div class="stepper"><div class="l"><b>Accept bookings</b><span>Open the clinic for patients</span></div><button class="toggle ${d.open?'on':''}" id="op"></button></div></div>
   <button class="btn" id="save">${saved?'✓ Saved — clinic is live':'Save &amp; start clinic day'}</button>
+  <div class="sec">Clinic location</div>
+  <div class="card"><div class="kv"><span>Status</span><b>${s.clinic.loc?'✓ Saved':'Not set'}</b></div>
+   <p style="color:var(--mut);font-size:12.5px;margin:6px 0 10px">Patients use this to work out their travel time and when to leave home. Stand inside the clinic and tap the button once.</p>
+   <button class="btn ghost" id="loc" style="border-color:var(--p);color:var(--p)">${s.clinic.loc?'Update clinic location':'Set clinic location here'}</button></div>
   <div class="sec">Priority patients <span class="badge amber">★ goes first</span></div>
   <button class="btn ghost" id="addp" style="margin-bottom:12px;border-color:var(--p);color:var(--p)">${icon('plus',18)} Add new priority patient</button>
   ${pr.length?pr.map(a=>`<div class="item ${a.priority?'pri':''}"><div class="mid"><div class="nm">${esc(a.name)}</div><div class="sub">${esc(a.id)} · ${esc(a.reason)}</div></div><button class="star ${a.priority?'on':''}" data-p="${a.id}">${icon('star')}</button></div>`).join(''):'<div class="empty">No patients to prioritise yet.</div>'}`;
  document.getElementById('app').innerHTML=shell('doctor','doctor-setup.html',hdr,body);
- document.getElementById('t').onchange=e=>{d.start=e.target.value;saved=false};
- document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{const k=b.dataset.k;d[k]=Math.max(k==='avg'?1:0,d[k]+ +b.dataset.v);
+ document.getElementById('t').onchange=e=>{d.start=e.target.value;saved=false;render()};
+ document.getElementById('te').onchange=e=>{d.end=e.target.value;saved=false;render()};
+ document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{const k=b.dataset.k;d[k]=Math.max(0,d[k]+ +b.dataset.v);
   if(k==='capacity'&&d.online>d.capacity)d.online=d.capacity;if(k==='online'&&d.online>d.capacity)d.capacity=d.online;saved=false;render()});
  document.getElementById('addp').onclick=()=>TC.prioritySheet(a=>{render();TC.toast(a.name.split(' ')[0]+' added as priority (token '+a.token+')')});
+ document.querySelectorAll('[data-n]').forEach(i=>i.onchange=()=>{const k=i.dataset.n;d[k]=Math.min(500,Math.max(0,parseInt(i.value)||0));
+  if(k==='capacity'&&d.online>d.capacity)d.online=d.capacity;if(k==='online'&&d.online>d.capacity)d.capacity=d.online;saved=false;render()});
+ document.getElementById('loc').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.textContent=I18N.t('Finding your location…');
+  const p=await TC.position();if(p.err){TC.toast(p.err);render();return}
+  const r=await TC.saveClinicLocation(p);TC.toast(r.err||'Clinic location saved');render()};
  document.getElementById('op').onclick=()=>{d.open=!d.open;saved=false;render()};
- document.getElementById('save').onclick=()=>{TC.saveClinic(d);saved=true;render();TC.toast('Clinic settings saved')};
- document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{TC.togglePriority(b.dataset.p);render()});
+ document.getElementById('save').onclick=async e=>{e.currentTarget.disabled=true;const r=await TC.saveClinic(d);if(r.err){TC.toast(r.err);render();return}saved=true;d=null;render();TC.toast('Clinic settings saved')};
+ document.querySelectorAll('[data-p]').forEach(b=>b.onclick=async()=>{b.disabled=true;await TC.togglePriority(b.dataset.p);render()});
 }
 render();TC.onChange(render);
-</script><script>if("serviceWorker"in navigator&&top===window)navigator.serviceWorker.register("sw.js").catch(()=>{})</script></body></html>
+</script><script>if("serviceWorker"in navigator&&top===window&&!(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.isNativePlatform()))navigator.serviceWorker.register("sw.js").catch(()=>{})</script></body></html>

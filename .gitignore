@@ -1,0 +1,7 @@
+.env
+.env.*
+!.env.example
+node_modules/
+www/
+android/app/build/
+.neon

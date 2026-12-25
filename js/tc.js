@@ -1,36 +1,58 @@
-/* Trimurti Clinic – shared demo store + UI helpers (localStorage, no backend) */
+/* Trimurti Clinic – shared data layer (talks to the clinic API) + UI helpers */
 (function (w) {
-  const KEY = 'tc_state_v1', ME = 'tc_me_v1';
-  let mem = {};
-  const get = k => { try { return localStorage.getItem(k); } catch (e) { return mem[k] || null; } };
-  const set = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { mem[k] = v; } };
-  const iso = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  const API_BASE = (w.TC_API || '').replace(/\/$/, '');
+  const TOK = 'tc_token', USR = 'tc_user', CACHE = 'tc_state_cache';
+  const get = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const set = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} };
   const pad = (n, l = 3) => String(n).padStart(l, '0');
+  if (w.Capacitor && w.Capacitor.isNativePlatform && w.Capacitor.isNativePlatform()) document.documentElement.classList.add('native');
 
-  function seed() {
-    const d = iso(), c = d.slice(2).replace(/-/g, '');
-    const mk = (n, name, phone, age, reason, mode, status, token) => ({ id: 'TC-' + c + '-' + pad(n), name, phone, age, reason, mode, status, token, priority: false });
-    return {
-      date: d, nextSeq: 6, nextToken: 4,
-      clinic: { open: true, start: '09:00', capacity: 30, online: 15, avg: 10 },
-      appts: [
-        mk(1, 'Ramesh Kulkarni', '98220 11001', 54, 'Fever & cold', 'online', 'in', 1),
-        mk(2, 'Sunita Patil', '98220 11002', 38, 'Back pain', 'online', 'arrived', 2),
-        mk(3, 'Aarav Deshmukh', '98220 11003', 6, 'Vaccination', 'online', 'booked', null),
-        mk(4, 'Meera Joshi', '98220 11004', 67, 'BP check-up', 'online', 'booked', null),
-        mk(5, 'Vijay More', '98220 11005', 45, 'Cough (walk-in)', 'walkin', 'arrived', 3)
-      ]
-    };
+  /* ---------- session + role guard ---------- */
+  const HOME = { patient: 'patient-home.html', reception: 'reception.html', doctor: 'doctor-queue.html' };
+  const PAGE_ROLE = { 'patient-home.html': 'patient', 'patient-book.html': 'patient', 'patient-status.html': 'patient', 'patient-family.html': 'patient',
+    'reception.html': 'reception', 'doctor-setup.html': 'doctor', 'doctor-queue.html': 'doctor', 'doctor-staff.html': 'doctor' };
+  const page = (location.pathname.split('/').pop() || 'index.html');
+  const user = () => { try { return JSON.parse(get(USR)); } catch (e) { return null; } };
+  const go = p => location.replace(p);
+  if (PAGE_ROLE[page]) {
+    const u = user();
+    if (!get(TOK) || !u) go('login.html');
+    else if (u.role !== PAGE_ROLE[page]) go(HOME[u.role]);
   }
-  function load() {
-    let s = null; try { s = JSON.parse(get(KEY)); } catch (e) {}
-    if (!s || s.date !== iso()) { s = seed(); set(KEY, JSON.stringify(s)); set(ME, s.appts[2].id); }
-    return s;
+
+  const DEMO = () => get('tc_demo') === '1' && !!w.TC_DEMO;   // test mode: sample data on this phone only
+  async function req(path, method = 'GET', body) {
+    if (DEMO()) return w.TC_DEMO.handle(user() || {}, path, method, body);
+    let r;
+    try {
+      r = await fetch(API_BASE + path, { method, headers: { 'Content-Type': 'application/json', ...(get(TOK) ? { Authorization: 'Bearer ' + get(TOK) } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body) });
+    } catch (e) { return { err: 'No internet connection. Please check and try again.' }; }
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401 && PAGE_ROLE[page]) { logout(); return { err: j.err || 'Please log in again.' }; }
+    if (!r.ok) return { err: j.err || 'Something went wrong. Please try again.' };
+    return j;
   }
+  function saveSession(j) { set(TOK, j.token); set(USR, JSON.stringify(j.user)); set(CACHE, null); }
+  function logout() { set('tc_demo', null); set(TOK, null); set(USR, null); set(CACHE, null); go('login.html'); }
+
+  /* ---------- state cache (pages render synchronously from it) ---------- */
+  const EMPTY = { date: '', nextToken: 1, me: null, mine: [], members: [], slots: [], clinic: { open: false, start: '09:00', end: '13:00', slotMin: 30, capacity: 0, online: 0, avg: 10 }, appts: [], loading: true };
+  let state = (() => { try { const c = JSON.parse(get(CACHE)); return c ? { ...EMPTY, ...c, clinic: { ...EMPTY.clinic, ...(c.clinic || {}) }, loading: false } : EMPTY; } catch (e) { return EMPTY; } })();
   const subs = [];
-  function save(s) { set(KEY, JSON.stringify(s)); subs.forEach(f => f()); }
-  function mutate(fn) { const s = load(); const r = fn(s); save(s); return r; }
+  const notify = () => subs.forEach(f => { const e = document.activeElement; if (e && /INPUT|SELECT|TEXTAREA/.test(e.tagName)) return; f(); });
+  async function refresh(force) {
+    if (!get(TOK)) return;
+    const j = await req('/state');
+    if (j.err) return;
+    const before = JSON.stringify(state); j.clinic = { ...EMPTY.clinic, ...(j.clinic || {}) }; j.slots = j.slots || []; j.members = j.members || []; j.mine = j.mine || (j.me ? [j.me] : []); state = j; set(CACHE, JSON.stringify(j));
+    if (force || before !== JSON.stringify(j)) notify();
+    if (w.TRIP && (user() || {}).role === 'patient') w.TRIP.sync(j);   // keep leave-home reminders in step with the queue
+  }
+  // After a change, reload the state so every screen shows the latest data.
+  const act = async (path, method, body) => { const r = await req(path, method || 'POST', body); if (!r.err) await refresh(true); return r; };
 
+  const load = () => state;
   const live = s => s.appts.filter(a => a.status !== 'cancelled');
   const queue = s => s.appts.filter(a => a.status === 'arrived')
     .sort((a, b) => (b.priority - a.priority) || (a.token - b.token));
@@ -41,39 +63,56 @@
     return { total: l.length, online: onlineUsed(s), booked: l.filter(a => a.status === 'booked').length,
       waiting: l.filter(a => a.status === 'arrived').length, done: l.filter(a => a.status === 'done').length };
   };
-  const find = (s, id) => s.appts.find(a => a.id === id);
+  const find = (s, id) => id ? s.appts.find(a => a.id === id) : undefined;
+  const mine = s => s.appts.filter(a => a.mine && a.status !== 'cancelled');
+  const slotsLeft = s => (s.slots || []).filter(x => !x.past).reduce((n, x) => n + Math.max(0, x.cap - x.used), 0);
 
   const API = {
-    load, save, mutate, queue, current, stats, find, live,
-    me: () => get(ME), setMe: id => set(ME, id),
+    load, refresh, queue, current, stats, find, live, user, logout, HOME, mine, slotsLeft,
+    me: () => state.me,
     onChange(cb) {
-      const f = () => { const e = document.activeElement; if (e && /INPUT|SELECT/.test(e.tagName)) return; cb(); };
-      subs.push(cb); w.addEventListener('storage', f);
+      subs.push(cb);
+      if (subs.length === 1 && get(TOK)) {
+        refresh(true);
+        setInterval(() => { if (!document.hidden) refresh(); }, 5000);   // live queue updates
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+      }
     },
-    reset() { try { localStorage.removeItem(KEY); localStorage.removeItem(ME); } catch (e) { mem = {}; } load(); subs.forEach(f => f()); },
-    book(d) {
-      return mutate(s => {
-        if (!s.clinic.open) return { err: 'The doctor has not opened today’s clinic yet. Please try again later.' };
-        if (onlineUsed(s) >= s.clinic.online) return { err: 'Online appointments for today are full. Please walk in or try tomorrow.' };
-        if (live(s).length >= s.clinic.capacity) return { err: 'Clinic is at full capacity for today.' };
-        const id = 'TC-' + s.date.slice(2).replace(/-/g, '') + '-' + pad(s.nextSeq++);
-        const a = Object.assign({ id, mode: 'online', status: 'booked', token: null, priority: false }, d);
-        s.appts.push(a); set(ME, id); return { ok: a };
-      });
+    isDemo: DEMO,
+    mapUrl(l) { return l ? 'https://www.google.com/maps/dir/?api=1&destination=' + l.lat + ',' + l.lng : ''; },
+    demo(role) { set('tc_demo', '1'); saveSession({ token: 'demo', user: w.TC_DEMO.USERS[role] }); go(HOME[role]); },
+    async login(phone, password) { const j = await req('/auth/login', 'POST', { phone, password }); if (!j.err) saveSession(j); return j; },
+    async register(name, phone, password) { const j = await req('/auth/register', 'POST', { name, phone, password }); if (!j.err) saveSession(j); return j; },
+    book: d => act('/appointments', 'POST', d),
+    addMember: d => act('/members', 'POST', d),
+    saveMember: (id, d) => act('/members/' + id, 'PUT', d),
+    removeMember: id => act('/members/' + id + '/remove'),
+    addWalkin: d => act('/appointments/walkin', 'POST', d),
+    checkIn: async id => { const r = await act('/appointments/' + encodeURIComponent(id) + '/checkin'); return r.ok || r; },
+    togglePriority: id => act('/appointments/' + encodeURIComponent(id) + '/priority'),
+    cancel: id => act('/appointments/' + encodeURIComponent(id) + '/cancel'),
+    callNext: () => act('/queue/next'),
+    saveClinic: c => act('/clinic', 'PUT', c),
+    saveClinicLocation: p => act('/clinic/location', 'PUT', p),
+    // Current position of this phone: { lat, lng } or { err }.
+    async position() {
+      const G = w.Capacitor && w.Capacitor.isNativePlatform && w.Capacitor.isNativePlatform() && w.Capacitor.Plugins && w.Capacitor.Plugins.Geolocation;
+      const fail = 'Could not get your location. Please turn on location and allow it for this app.';
+      try {
+        if (G) {
+          const perm = await G.requestPermissions().catch(() => null);
+          if (perm && perm.location === 'denied' && perm.coarseLocation === 'denied') return { err: fail };
+          const p = await G.getCurrentPosition({ enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+          return { lat: p.coords.latitude, lng: p.coords.longitude };
+        }
+        if (!navigator.geolocation) return { err: fail };
+        return await new Promise(ok => navigator.geolocation.getCurrentPosition(p => ok({ lat: p.coords.latitude, lng: p.coords.longitude }), () => ok({ err: fail }), { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 }));
+      } catch (e) { return { err: fail }; }
     },
-    addWalkin(d) {
-      return mutate(s => {
-        if (live(s).length >= s.clinic.capacity) return { err: 'Clinic is at full capacity for today.' };
-        const id = 'TC-' + s.date.slice(2).replace(/-/g, '') + '-' + pad(s.nextSeq++);
-        const a = Object.assign({ id, mode: 'walkin', status: 'arrived', token: s.nextToken++, priority: false }, d);
-        s.appts.push(a); return { ok: a };
-      });
-    },
-    checkIn: id => mutate(s => { const a = find(s, id); if (a && a.status === 'booked') { a.status = 'arrived'; a.token = s.nextToken++; return a; } }),
-    togglePriority: id => mutate(s => { const a = find(s, id); if (a && (a.status === 'booked' || a.status === 'arrived')) a.priority = !a.priority; }),
-    cancel: id => mutate(s => { const a = find(s, id); if (a && a.status !== 'done') a.status = 'cancelled'; }),
-    callNext: () => mutate(s => { const c = current(s); if (c) c.status = 'done'; const q = queue(s); if (q.length) q[0].status = 'in'; }),
-    saveClinic: c => mutate(s => { Object.assign(s.clinic, c); })
+    staff: () => req('/staff'),
+    addStaff: d => req('/staff', 'POST', d),
+    toggleStaff: id => req('/staff/' + id + '/active', 'POST'),
+    changePassword: (old, password) => req('/me/password', 'POST', { old, password })
   };
 
   /* ---------- UI helpers ---------- */
@@ -93,16 +132,39 @@
   };
   const icon = (n, sz = 22) => `<svg viewBox="0 0 24 24" width="${sz}" height="${sz}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${P[n]}</svg>`;
   const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const fmtTime = t => { const [h, m] = t.split(':').map(Number); return ((h % 12) || 12) + ':' + pad(m, 2) + ' ' + (h < 12 ? 'AM' : 'PM'); };
-  const fmtDate = () => new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' });
+  const fmtTime = t => { if (!t) return '–'; const [h, m] = t.split(':').map(Number); return ((h % 12) || 12) + ':' + pad(m, 2) + ' ' + (h < 12 ? 'AM' : 'PM'); };
+  const addMin = (t, n) => { const [h, m] = t.split(':').map(Number), x = h * 60 + m + n; return pad(Math.floor(x / 60) % 24, 2) + ':' + pad(x % 60, 2); };
+  const slotLabel = (t, n = 30) => t ? fmtTime(t) + ' – ' + fmtTime(addMin(t, n)) : '';
+  // Health notes as small badges (staff screens and the Family page).
+  const healthBadges = h => !h ? '' : [
+    h.allergies && `<span class="badge red">Allergy: ${esc(h.allergies)}</span>`,
+    h.bp && '<span class="badge amber">BP</span>', h.sugar && '<span class="badge amber">Sugar</span>',
+    h.surgery && `<span class="badge red">Surgery: ${esc(h.surgery)}</span>`,
+    h.notes && `<span class="badge">${esc(h.notes)}</span>`].filter(Boolean).join('');
+  const GENDER = { male: 'Male', female: 'Female', other: 'Other' };
+  const fmtDate = () => new Date().toLocaleDateString((w.I18N && I18N.locale()) || 'en-IN', { weekday: 'long', day: 'numeric', month: 'short' });
   const TABS = {
-    patient: [['patient-home.html', 'home', 'Home'], ['patient-book.html', 'plus', 'Book'], ['patient-status.html', 'ticket', 'My Token']],
-    reception: [['reception.html', 'list', 'Appointments'], ['welcome.html', 'logout', 'Switch role']],
-    doctor: [['doctor-setup.html', 'settings', 'Day Setup'], ['doctor-queue.html', 'users', 'Queue'], ['welcome.html', 'logout', 'Switch role']]
+    patient: [['patient-home.html', 'home', 'Home'], ['patient-book.html', 'plus', 'Book'], ['patient-status.html', 'ticket', 'My Token'], ['patient-family.html', 'users', 'Family'], ['#account', 'user', 'Account']],
+    reception: [['reception.html', 'list', 'Appointments'], ['#account', 'user', 'Account']],
+    doctor: [['doctor-queue.html', 'users', 'Queue'], ['doctor-setup.html', 'settings', 'Day Setup'], ['doctor-staff.html', 'heart', 'Staff'], ['#account', 'user', 'Account']]
   };
   function shell(role, active, header, body, extra) {
     const tabs = role ? `<nav class="tabbar">${TABS[role].map(t => `<a class="tab ${t[0] === active ? 'on' : ''}" href="${t[0]}">${icon(t[1])}${t[2]}</a>`).join('')}</nav>` : '';
-    return `<div class="sb"><span>9:41</span><span>●●● &nbsp;100%</span></div>${header}<main class="scroll">${body}</main>${tabs}${extra || ''}`;
+    const flag = DEMO() ? '<div class="demo-flag">Test mode · sample data</div>' : '';
+    return `<div class="sb"><span>9:41</span><span>●●● &nbsp;100%</span></div>${flag}${header}<main class="scroll">${body}</main>${tabs}${extra || ''}`;
+  }
+  // Account sheet: who is logged in, language choice, log out.
+  function accountSheet() {
+    const u = user() || {}, I = w.I18N, cur = I ? I.lang() : 'en';
+    const bg = document.createElement('div'); bg.className = 'sheet-bg';
+    bg.innerHTML = `<div class="sheet"><h3>${esc(u.name || '')}</h3><p style="color:var(--mut);font-size:13px;margin:-8px 0 14px">${esc(u.phone || '')}</p>
+      <div class="field" style="margin-bottom:8px"><label>Language</label></div>
+      <div class="seg" style="margin-bottom:16px">${(I ? I.LANGS : [['en', 'English']]).map(l => `<button data-l="${l[0]}" class="${l[0] === cur ? 'on' : ''}">${l[1]}</button>`).join('')}</div>
+      <button class="btn danger" id="lo">${icon('logout', 20)} Log out</button></div>`;
+    document.querySelector('.app').appendChild(bg);
+    bg.onclick = e => { if (e.target === bg) bg.remove(); };
+    bg.querySelectorAll('[data-l]').forEach(b => b.onclick = () => I && I.setLang(b.dataset.l));
+    bg.querySelector('#lo').onclick = () => { if (confirm(I ? I.t('Log out of Trimurti Clinic?') : 'Log out of Trimurti Clinic?')) logout(); };
   }
   function toast(msg) {
     const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
@@ -115,14 +177,25 @@
       <div class="field"><label>Reason</label><input id="pr" value="Priority visit"></div><button class="btn" id="ps">Add as first patient</button></div>`;
     document.querySelector('.app').appendChild(bg);
     bg.onclick = e => { if (e.target === bg) bg.remove(); };
-    bg.querySelector('#ps').onclick = () => {
+    bg.querySelector('#ps').onclick = async e => {
       const n = bg.querySelector('#pn').value.trim(), pe = bg.querySelector('#pe');
       if (!n) { pe.style.display = 'flex'; pe.textContent = 'Enter the patient name.'; return; }
-      const r = API.addWalkin({ name: n, phone: bg.querySelector('#pp').value, age: '', reason: bg.querySelector('#pr').value || 'Priority visit', priority: true });
+      e.target.disabled = true;
+      const r = await API.addWalkin({ name: n, phone: bg.querySelector('#pp').value, age: '', reason: bg.querySelector('#pr').value || 'Priority visit', priority: true });
+      e.target.disabled = false;
       if (r.err) { pe.style.display = 'flex'; pe.textContent = r.err; return; }
       bg.remove(); done(r.ok);
     };
   }
+  // Pages re-render by replacing their HTML; keep the list where the user had scrolled it.
+  let keepTop = 0;
+  document.addEventListener('scroll', e => { if (e.target.classList && e.target.classList.contains('scroll')) keepTop = e.target.scrollTop; }, true);
+  new MutationObserver(() => { const m = document.querySelector('.app > .scroll'); if (m && !m.dataset.kept) { m.dataset.kept = '1'; m.scrollTop = keepTop; } })
+    .observe(document.documentElement, { childList: true, subtree: true });
   if (w.top !== w) document.documentElement.classList.add('framed');
-  w.TC = Object.assign(API, { icon, esc, fmtTime, fmtDate, shell, toast, prioritySheet });
+  document.addEventListener('click', e => {
+    const a = e.target.closest && e.target.closest('a[href="#account"]');
+    if (a) { e.preventDefault(); accountSheet(); }
+  });
+  w.TC = Object.assign(API, { icon, esc, fmtTime, fmtDate, slotLabel, healthBadges, GENDER, shell, toast, prioritySheet });
 })(window);

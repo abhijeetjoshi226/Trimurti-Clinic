@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#1D7FD1"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="apple-touch-icon" href="icons/icon-192.png"><link rel="stylesheet" href="css/style.css"><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet"><title>Doctor · Staff</title></head><body><div class="app" id="app"></div><script src="js/config.js"></script><script src="js/i18n.js"></script><script src="js/demo.js"></script><script src="js/tc.js"></script><script>
+const {icon,esc,shell}=TC;
+let list=null,sheet=false,err='',f={name:'',phone:'',password:'',role:'reception'};
+async function load(){const r=await TC.staff();list=r.staff||[];if(r.err)TC.toast(r.err);render()}
+function render(){
+ const me=TC.user()||{};
+ const hdr=`<div class="hdr"><div class="row"><div><p>Who can log in</p><h1>Clinic staff</h1></div><div class="avatar">${icon('users')}</div></div></div>`;
+ const body=`<button class="btn" id="add" style="margin-top:-14px;position:relative">${icon('plus',18)} Add receptionist or doctor</button>
+  <div class="sec">Accounts <span>${list?list.length:''}</span></div>
+  ${!list?'<div class="empty">Loading…</div>':list.map(s=>`<div class="item"><div class="tk">${icon(s.role==='doctor'?'heart':'list',22)}</div><div class="mid"><div class="nm">${esc(s.name)}${String(s.id)===String(me.id)?' (you)':''}</div><div class="sub">${esc(s.phone)}</div>
+   <div class="meta"><span class="badge ${s.role==='doctor'?'blue':'teal'}">${s.role==='doctor'?'Doctor':'Reception'}</span>${s.active?'':'<span class="badge red">Switched off</span>'}</div></div>
+   ${String(s.id)===String(me.id)?'':`<button class="btn sm ${s.active?'danger':''}" data-t="${s.id}">${s.active?'Switch off':'Switch on'}</button>`}</div>`).join('')}
+  <div class="sec">My password</div><button class="btn ghost" id="pw">Change my password</button>`;
+ const sh=sheet?`<div class="sheet-bg" id="bg"><div class="sheet"><h3>Add staff login</h3>${err?`<div class="banner err">${esc(err)}</div>`:''}
+  <div class="seg"><button data-r="reception" class="${f.role==='reception'?'on':''}">Reception</button><button data-r="doctor" class="${f.role==='doctor'?'on':''}">Doctor</button></div>
+  <div class="field"><label>Name</label><input id="sn" value="${esc(f.name)}"></div><div class="field"><label>Mobile number (used to log in)</label><input id="sp" inputmode="tel" value="${esc(f.phone)}"></div>
+  <div class="field"><label>Password (share it with them)</label><input id="sw" value="${esc(f.password)}" placeholder="At least 6 characters"></div>
+  <button class="btn" id="save">Save login</button><p class="empty" style="padding:10px 0 0">Using an existing mobile number resets that person's password.</p></div></div>`:'';
+ document.getElementById('app').innerHTML=shell('doctor','doctor-staff.html',hdr,body,sh);
+ const $=id=>document.getElementById(id);
+ $('add').onclick=()=>{sheet=true;err='';f={name:'',phone:'',password:'',role:'reception'};render()};
+ $('pw').onclick=async()=>{const o=prompt(I18N.t('Current password'));if(o==null)return;const n=prompt(I18N.t('New password (6+ characters)'));if(n==null)return;const r=await TC.changePassword(o,n);TC.toast(r.err||'Password changed')};
+ document.querySelectorAll('[data-t]').forEach(b=>b.onclick=async()=>{b.disabled=true;const r=await TC.toggleStaff(b.dataset.t);if(r.err)TC.toast(r.err);load()});
+ if(sheet){const sync=()=>{f.name=$('sn').value;f.phone=$('sp').value;f.password=$('sw').value};
+  $('bg').onclick=e=>{if(e.target.id==='bg'){sheet=false;render()}};
+  document.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{sync();f.role=b.dataset.r;render()});
+  $('save').onclick=async()=>{sync();$('save').disabled=true;const r=await TC.addStaff(f);if(r.err){err=r.err;render();return}sheet=false;TC.toast(f.name.split(' ')[0]+' can now log in');load()}}
+}
+render();load();
+</script></body></html>
